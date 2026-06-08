@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>קפיצה מעל מכשולים 🦖</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: -apple-system, "Segoe UI", Arial, sans-serif;
+    background: #1d2330;
+    overflow: hidden;
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
+  .wrap {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 16px;
+  }
+  h1 {
+    color: #fff;
+    font-size: clamp(20px, 4vw, 30px);
+    letter-spacing: 0.5px;
+    text-shadow: 0 2px 0 rgba(0,0,0,.3);
+  }
+  .hint { color: #9fb0c9; font-size: 14px; }
+  .stage {
+    position: relative;
+    width: min(900px, 100%);
+    aspect-ratio: 9 / 4;
+    border-radius: 18px;
+    overflow: hidden;
+    box-shadow: 0 20px 50px rgba(0,0,0,.45), inset 0 0 0 3px rgba(255,255,255,.15);
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 12px;
+    background: rgba(15, 20, 32, .55);
+    backdrop-filter: blur(3px);
+    color: #fff; text-align: center;
+    transition: opacity .2s ease;
+  }
+  .overlay.hidden { opacity: 0; pointer-events: none; }
+  .overlay h2 { font-size: clamp(24px, 5vw, 40px); }
+  .overlay p { color: #cdd9ec; font-size: 15px; }
+  .big-score { font-size: clamp(34px, 7vw, 56px); font-weight: 800; color: #ff6b6b; }
+  button {
+    margin-top: 6px;
+    padding: 12px 26px;
+    font-size: 17px;
+    font-weight: 700;
+    font-family: inherit;
+    color: #1d2330;
+    background: #ffd23f;
+    border: none;
+    border-radius: 999px;
+    cursor: pointer;
+    box-shadow: 0 6px 0 #c9a316;
+    transition: transform .05s ease, box-shadow .05s ease;
+  }
+  button:active { transform: translateY(4px); box-shadow: 0 2px 0 #c9a316; }
+  .hud {
+    position: absolute; top: 12px; left: 16px; right: 16px;
+    display: flex; justify-content: space-between;
+    color: #2c3a4f; font-weight: 800; font-size: clamp(14px, 2.5vw, 20px);
+    text-shadow: 0 1px 0 rgba(255,255,255,.5);
+    pointer-events: none;
+  }
+  .kbd {
+    display: inline-block; padding: 2px 9px; margin: 0 3px;
+    background: #2b3346; border: 1px solid #46506a; border-bottom-width: 3px;
+    border-radius: 7px; color: #fff; font-size: 13px; font-weight: 700;
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>🦖 קפיצה מעל מכשולים</h1>
+    <div class="stage">
+      <canvas id="game"></canvas>
+      <div class="hud">
+        <span id="score">0</span>
+        <span id="best">שיא: 0</span>
+      </div>
+      <div class="overlay" id="overlay">
+        <h2 id="ov-title">מוכן לקפוץ?</h2>
+        <p id="ov-text">לחץ <span class="kbd">רווח</span> / <span class="kbd">↑</span> או הקש על המסך כדי לקפוץ</p>
+        <button id="startBtn">התחל לשחק ▶</button>
+      </div>
+    </div>
+    <div class="hint">קפיצה: <span class="kbd">רווח</span> · <span class="kbd">↑</span> · קליק / מגע במסך</div>
+  </div>
+
+<script>
+(() => {
+  "use strict";
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const scoreEl = document.getElementById("score");
+  const bestEl = document.getElementById("best");
+  const overlay = document.getElementById("overlay");
+  const ovTitle = document.getElementById("ov-title");
+  const ovText = document.getElementById("ov-text");
+  const startBtn = document.getElementById("startBtn");
+
+  const W = 900, H = 400;
+  const GROUND_Y = 330;
+
+  function fitCanvas() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  fitCanvas();
+  window.addEventListener("resize", fitCanvas);
+
+  const player = { x: 120, y: GROUND_Y, w: 44, h: 48, vy: 0, onGround: true };
+  const GRAVITY = 2400;
+  const JUMP_V = -780;
+  const COYOTE = 0.08;
+
+  let obstacles = [], clouds = [], groundDecor = [];
+  let speed, score, best, spawnTimer, lastTime, state, runTime, legPhase, sinceGround;
+
+  best = parseInt(localStorage.getItem("jumpBest") || "0", 10);
+  bestEl.textContent = "שיא: " + best;
+
+  function reset() {
+    player.y = GROUND_Y; player.vy = 0; player.onGround = true;
+    obstacles = [];
+    groundDecor = [];
+    for (let i = 0; i < 14; i++) groundDecor.push({ x: i * 70 + Math.random()*40, len: 14 + Math.random()*22 });
+    clouds = [];
+    for (let i = 0; i < 4; i++) clouds.push({ x: Math.random()*W, y: 40 + Math.random()*120, s: 0.2 + Math.random()*0.5, r: 26 + Math.random()*22 });
+    speed = 330; score = 0; spawnTimer = 0.8; runTime = 0; legPhase = 0; sinceGround = 0;
+    scoreEl.textContent = "0";
+  }
+
+  function startGame() {
+    reset();
+    state = "playing";
+    overlay.classList.add("hidden");
+    lastTime = performance.now();
+    requestAnimationFrame(loop);
+  }
+
+  function gameOver() {
+    state = "over";
+    best = Math.max(best, Math.floor(score));
+    localStorage.setItem("jumpBest", String(best));
+    bestEl.textContent = "שיא: " + best;
+    ovTitle.textContent = "💥 נפסלת!";
+    ovText.innerHTML = 'הניקוד שלך: <span class="big-score">' + Math.floor(score) + "</span>";
+    startBtn.textContent = "שחק שוב 🔄";
+    overlay.classList.remove("hidden");
+  }
+
+  function jump() {
+    if (state === "menu" || state === "over") { startGame(); return; }
+    if (state !== "playing") return;
+    if (player.onGround || sinceGround < COYOTE) {
+      player.vy = JUMP_V;
+      player.onGround = false;
+      sinceGround = COYOTE;
+    }
+  }
+
+  function spawnObstacle() {
+    const tall = Math.random() < 0.4;
+    const h = tall ? 56 + Math.random()*26 : 32 + Math.random()*16;
+    const w = 20 + Math.random()*16;
+    obstacles.push({ x: W + 20, w, h, type: tall ? "tall" : "short" });
+    if (Math.random() < 0.22) {
+      obstacles.push({ x: W + 20 + w + 14, w: 18, h: 30 + Math.random()*14, type: "short" });
+    }
+  }
+
+  function update(dt) {
+    runTime += dt;
+    speed += dt * 7;
+    score += dt * speed * 0.04;
+    scoreEl.textContent = Math.floor(score);
+
+    player.vy += GRAVITY * dt;
+    player.y += player.vy * dt;
+    if (player.y >= GROUND_Y) {
+      player.y = GROUND_Y; player.vy = 0;
+      player.onGround = true;
+      sinceGround = 0;
+    } else {
+      sinceGround += dt;
+      player.onGround = false;
+    }
+    if (player.onGround) legPhase += dt * speed * 0.05;
+
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnObstacle();
+      let base = 520 / speed;
+      spawnTimer = base + Math.random() * (0.9 - Math.min(0.5, speed/2000));
+      spawnTimer = Math.max(0.55, spawnTimer);
+    }
+
+    const px = player.x, pw = player.w, inset = 6;
+    const pTop = player.y - player.h;
+    for (const o of obstacles) {
+      o.x -= speed * dt;
+      const oTop = GROUND_Y - o.h;
+      if (px + pw - inset > o.x && px + inset < o.x + o.w && pTop + inset < GROUND_Y && (player.y - inset) > oTop) {
+        gameOver();
+      }
+    }
+    obstacles = obstacles.filter(o => o.x + o.w > -10);
+
+    for (const c of clouds) {
+      c.x -= speed * c.s * 0.25 * dt * 4;
+      if (c.x < -c.r*2) { c.x = W + c.r; c.y = 40 + Math.random()*120; }
+    }
+    for (const g of groundDecor) {
+      g.x -= speed * dt;
+      if (g.x < -30) { g.x = W + Math.random()*60; g.len = 14 + Math.random()*22; }
+    }
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function drawPlayer() {
+    const bodyTop = player.y - player.h;
+    const squash = !player.onGround ? 4 : 0;
+    ctx.save();
+    ctx.fillStyle = "rgba(0,0,0,.15)";
+    ctx.beginPath();
+    const shScale = player.onGround ? 1 : Math.max(0.5, 1 - (GROUND_Y - player.y)/260);
+    ctx.ellipse(player.x + player.w/2, GROUND_Y + 6, 26*shScale, 6*shScale, 0, 0, Math.PI*2);
+    ctx.fill();
+
+    ctx.fillStyle = "#3aa657";
+    roundRect(player.x, bodyTop + squash, player.w, player.h - squash, 10);
+    ctx.fill();
+    ctx.fillStyle = "#bff0c8";
+    roundRect(player.x + 8, bodyTop + 22, player.w - 18, player.h - 30, 6);
+    ctx.fill();
+    ctx.fillStyle = "#2f8f49";
+    roundRect(player.x + player.w - 16, bodyTop + 2, 14, 14, 4);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.beginPath(); ctx.arc(player.x + player.w - 6, bodyTop + 9, 3.4, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = "#102018";
+    ctx.beginPath(); ctx.arc(player.x + player.w - 5, bodyTop + 9, 1.7, 0, Math.PI*2); ctx.fill();
+
+    ctx.fillStyle = "#2f8f49";
+    const swing = player.onGround ? Math.sin(legPhase) * 6 : 4;
+    roundRect(player.x + 6, GROUND_Y - 12, 9, 12 + swing, 3); ctx.fill();
+    roundRect(player.x + player.w - 17, GROUND_Y - 12, 9, 12 - swing, 3); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawObstacle(o) {
+    const top = GROUND_Y - o.h;
+    ctx.fillStyle = "#2e7d4f";
+    roundRect(o.x, top, o.w, o.h, 5);
+    ctx.fill();
+    if (o.type === "tall") {
+      ctx.fillStyle = "#2e7d4f";
+      roundRect(o.x - 7, top + o.h*0.35, 9, 7, 3); ctx.fill();
+      roundRect(o.x + o.w - 2, top + o.h*0.55, 9, 7, 3); ctx.fill();
+    }
+    ctx.fillStyle = "rgba(255,255,255,.18)";
+    roundRect(o.x + 3, top + 4, 4, o.h - 10, 2); ctx.fill();
+  }
+
+  function render() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, "#aee2ff");
+    g.addColorStop(1, "#e8f7ff");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.fillStyle = "rgba(255,223,120,.85)";
+    ctx.beginPath(); ctx.arc(W - 90, 80, 38, 0, Math.PI*2); ctx.fill();
+
+    ctx.fillStyle = "rgba(255,255,255,.9)";
+    for (const c of clouds) {
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, c.r, 0, Math.PI*2);
+      ctx.arc(c.x + c.r*0.9, c.y + 6, c.r*0.75, 0, Math.PI*2);
+      ctx.arc(c.x - c.r*0.9, c.y + 8, c.r*0.7, 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = "#caa46a";
+    ctx.fillRect(0, GROUND_Y, W, H - GROUND_Y);
+    ctx.fillStyle = "#7a5a34";
+    ctx.fillRect(0, GROUND_Y, W, 5);
+    ctx.strokeStyle = "rgba(122,90,52,.55)";
+    ctx.lineWidth = 3;
+    for (const d of groundDecor) {
+      ctx.beginPath();
+      ctx.moveTo(d.x, GROUND_Y + 18);
+      ctx.lineTo(d.x + d.len, GROUND_Y + 18);
+      ctx.stroke();
+    }
+
+    for (const o of obstacles) drawObstacle(o);
+    drawPlayer();
+  }
+
+  function loop(now) {
+    if (state !== "playing") return;
+    let dt = (now - lastTime) / 1000;
+    lastTime = now;
+    if (dt > 0.05) dt = 0.05;
+    update(dt);
+    render();
+    if (state === "playing") requestAnimationFrame(loop);
+  }
+
+  function onKey(e) {
+    if (e.code === "Space" || e.code === "ArrowUp" || e.key === " " || e.key === "ArrowUp") {
+      e.preventDefault();
+      jump();
+    }
+  }
+  window.addEventListener("keydown", onKey);
+  canvas.addEventListener("pointerdown", (e) => { e.preventDefault(); jump(); });
+  overlay.addEventListener("pointerdown", (e) => {
+    if (e.target === overlay && (state === "menu" || state === "over")) { e.preventDefault(); startGame(); }
+  });
+  startBtn.addEventListener("click", (e) => { e.preventDefault(); startGame(); });
+
+  state = "menu";
+  reset();
+  render();
+})();
+</script>
+</body>
+</html>
